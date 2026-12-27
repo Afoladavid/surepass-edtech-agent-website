@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SurePass agent dashboard</title><style>
+:root{--primary:#1565C0;--ink:#0F172A;--slate:#64748B;--border:#E2E8F0;--surface:#FAFAFA}
+*{box-sizing:border-box;margin:0}
+body{font-family:Roboto,system-ui,sans-serif;color:var(--ink);background:#fff;line-height:1.5}
+main{max-width:640px;margin:0 auto;padding:32px 16px}
+h1{font-size:24px}h2{font-size:17px;margin:32px 0 8px}
+p,li{color:var(--slate);font-size:14px}ul{padding-left:20px}
+button,.btn{width:100%;font:inherit;border-radius:12px;padding:12px 14px;display:block;border:0;background:var(--primary);color:#fff;font-weight:700;margin-top:16px;cursor:pointer;text-align:center;text-decoration:none}
+.error{color:#B91C1C}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:20px}
+.card{border:1px solid var(--border);border-radius:8px;padding:14px}
+.card strong{display:block;font-size:30px;color:var(--primary)}
+.card strong.wait{font-size:15px;line-height:45px}
+table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px}
+th,td{border-bottom:1px solid var(--border);padding:8px;text-align:left;vertical-align:top}
+th{background:var(--surface);color:var(--slate)}
+progress{width:100%;accent-color:var(--primary)}
+dialog{margin:auto;border:0;border-radius:12px;padding:24px;width:min(320px,90vw);text-align:center}
+dialog::backdrop{background:rgba(15,23,42,.5)}
+</style></head>
+<body><main>
+<h1>SurePass agent dashboard</h1>
+<p id="agent"></p>
+<p id="school"></p>
+<p id="status" role="status"></p>
+<p class="error" id="error" role="alert"></p>
+<div class="grid">
+  <div class="card"><strong id="students" class="wait">Please wait…</strong><p>Total students</p></div>
+  <div class="card"><strong id="referrals" class="wait">Please wait…</strong><p>Total referrals</p></div>
+  <div class="card"><strong>0</strong><p>Successful activations</p></div>
+  <div class="card"><strong>₦0</strong><p>Total commission earned</p></div>
+  <div class="card"><strong>₦0</strong><p>Earned this week</p></div>
+  <div class="card"><strong>₦0</strong><p>Earned this month</p></div>
+  <div class="card"><strong>0%</strong><p>Current commission rate</p></div>
+  <div class="card"><strong>₦0</strong><p>Pending payout</p></div>
+</div>
+<h2>Next commission level</h2>
+<progress value="0" max="21"></progress>
+<p>0 of 21 activations needed to reach 12.5% (₦500 per student). Your first activation starts you at 10%.</p>
+<h2>Commission structure</h2>
+<p>Activation fee: ₦4,000 per student. Your total activations for the month set the rate for all of that month’s activations.</p>
+<div id="tiers"></div>
+<p>Example: 30 activations × ₦500 = ₦15,000.</p>
+<h2>Your responsibilities</h2>
+<ul>
+<li>Create awareness about SurePass among students.</li>
+<li>Share promotional materials in departmental WhatsApp groups, school channels and other student platforms.</li>
+<li>Ask course reps to share SurePass in their department groups.</li>
+<li>Introduce the app, explain its benefits and encourage students to download and activate it.</li>
+<li>Reach students across different departments.</li>
+</ul>
+<h2>Conditions</h2>
+<ul>
+<li>Commission is paid only for confirmed paid activations.</li>
+<li>Each agent has a unique referral code for attribution.</li>
+<li>Payment is made on the last day of each month.</li>
+</ul>
+<a class="btn" id="agreement" href="agreement.html">Fill agreement form</a>
+<button id="logout">Log out</button>
+</main>
+<dialog id="congrats">
+  <h2 style="margin-top:0">Congratulations! 🎉</h2>
+  <p id="newCount"></p>
+  <form method="dialog"><button>OK</button></form>
+</dialog>
+<script src="common.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+const id = sessionStorage.getItem("loginId"), school = LOGINS[id];
+if (!school) location.replace("index.html");
+$("logout").onclick = () => { sessionStorage.removeItem("loginId"); location.replace("index.html"); };
+$("tiers").innerHTML = tierTable();
+if (school) {
+  $("agent").textContent = "User ID: " + id;
+  $("school").textContent = "School: " + school.toUpperCase();
+  if (loadAgreement(id)) $("agreement").textContent = "Print agreement form";
+
+  const cacheKey = "studentCount:" + id;
+  let saved = null, added = 0;
+  try {
+    const v = localStorage.getItem(cacheKey);
+    if (v !== null) saved = Number(v);
+  } catch {}
+
+  const show = v => ["students", "referrals"].forEach(k => {
+    $(k).textContent = v;
+    $(k).classList.remove("wait");
+  });
+  if (saved !== null) show(saved);   // saved count appears first
+  $("status").textContent = "Please wait, loading latest count…";
+
+  const fail = msg => {
+    $("status").textContent = "";
+    if (saved === null) show("–");
+    $("error").textContent = msg;
+  };
+
+  try {
+    firebase.initializeApp({apiKey:"AIzaSyCHVhyfp9qkRLlEcf5iNSucXfsD0uC_Lbg",projectId:"unicbt-surepass",databaseURL:"https://unicbt-surepass-default-rtdb.firebaseio.com"});
+    firebase.database().ref("Users").on("value", snap => {
+      let n = 0;
+      snap.forEach(u => { if (String(u.child("school").val() || "").trim().toUpperCase() === school.toUpperCase()) n++; });
+      $("status").textContent = "";
+      show(n);
+      if (saved !== null && n > saved) {
+        added = ($("congrats").open ? added : 0) + (n - saved);
+        $("newCount").textContent = "You have " + added + " new referral" + (added === 1 ? "" : "s") + ".";
+        if (!$("congrats").open) $("congrats").showModal();
+      }
+      saved = n;
+      try { localStorage.setItem(cacheKey, n); } catch {}
+    }, err => fail("Could not load students: " + err.message));
+  } catch { fail("Could not load students. Check your connection and reload."); }
+}
+</script></body></html>
